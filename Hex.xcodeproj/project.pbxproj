@@ -627,8 +627,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/Clipy/Sauce";
 			requirement = {
-				branch = master;
-				kind = branch;
+				kind = revision;
+				revision = 9c0de6c233f29d892e86dda68c2dd791aa10670c;
 			};
 		};
 		47E05E082D44525B00D26DA6 /* XCRemoteSwiftPackageReference "swift-dependencies" */ = {
