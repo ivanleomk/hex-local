@@ -258,12 +258,13 @@ private extension TranscriptionFeature {
 
 private extension TranscriptionFeature {
   func handleHotKeyPressed(isTranscribing: Bool) -> Effect<Action> {
-    // If already transcribing, cancel first. Otherwise start recording immediately.
-    guard isTranscribing else { return .send(.startRecording) }
-    return .concatenate(
-      .send(.cancel),
-      .send(.startRecording)
-    )
+    // Never cancel an in-flight transcription on hotkey press (e.g. accidental double-tap
+    // when stopping a locked recording). Only pressing Esc cancels an active transcription.
+    guard !isTranscribing else {
+      transcriptionFeatureLogger.notice("Ignoring hotkey press while transcription is in progress (press Esc to cancel)")
+      return .none
+    }
+    return .send(.startRecording)
   }
 
   func handleHotKeyReleased(isRecording: Bool) -> Effect<Action> {
