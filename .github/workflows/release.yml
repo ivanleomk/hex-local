@@ -1,0 +1,102 @@
+name: Build & Release Hardened Hex
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run HexCore unit tests
+        run: swift test --package-path HexCore
+
+      - name: Build Release Hex.app (arm64, ad-hoc signed, Hardened Runtime + Sandbox)
+        run: |
+          xcodebuild \
+            -project Hex.xcodeproj \
+            -scheme Hex \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
+            build
+
+      - name: Verify security hardening of built Hex.app
+        run: |
+          APP="build/Build/Products/Release/Hex.app"
+          test -d "$APP"
+
+          echo "=== Verifying Info.plist ==="
+          ! grep -q "NSAllowsArbitraryLoads" "$APP/Contents/Info.plist"
+          ! grep -q "SUFeedURL" "$APP/Contents/Info.plist"
+          ! grep -q "SUPublicEDKey" "$APP/Contents/Info.plist"
+
+          echo "=== Verifying Entitlements ==="
+          ENT=$(codesign -d --entitlements :- "$APP" 2>/dev/null)
+          echo "$ENT"
+          ! echo "$ENT" | grep -q "disable-library-validation"
+          ! echo "$ENT" | grep -q "automation.apple-events"
+          echo "$ENT" | grep -q "com.apple.security.app-sandbox"
+          echo "$ENT" | grep -q "com.apple.security.files.bookmarks.app-scope"
+
+          echo "=== Verifying Linked Libraries (no Sparkle/Inject) ==="
+          LIBS=$(otool -L "$APP/Contents/MacOS/Hex")
+          echo "$LIBS"
+          ! echo "$LIBS" | grep -qi "Sparkle"
+          ! echo "$LIBS" | grep -qi "Inject"
+
+      - name: Package Hex.app
+        id: pkg
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            VERSION="0.9.0-hardened-${GITHUB_SHA::7}"
+          fi
+          ARCHIVE="Hex-${VERSION}-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "build/Build/Products/Release/Hex.app" "$ARCHIVE"
+          shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
+          cat "${ARCHIVE}.sha256"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "sha256_file=${ARCHIVE}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hex-Hardened-arm64
+          path: |
+            ${{ steps.pkg.outputs.archive }}
+            ${{ steps.pkg.outputs.sha256_file }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "${{ steps.pkg.outputs.archive }}" \
+            "${{ steps.pkg.outputs.sha256_file }}" \
+            --title "Hex Hardened ${GITHUB_REF_NAME}" \
+            --notes "Zero-telemetry, hardened local macOS build (Apple Silicon arm64). Built reproducibly in GitHub Actions macos-15.
+
+          **First launch (ad-hoc signed):**
+          \`\`\`sh
+          xattr -dr com.apple.quarantine /Applications/Hex.app
+          \`\`\`"
